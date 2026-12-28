@@ -54,14 +54,13 @@ impl Repo {
                 );
             }
             return Ok(false);
-        } else {
-            self.clone(name).await?;
-            log!(
-                "{} {}",
-                wrap_green("Successfully cloned repository"),
-                wrap_yellow(name)
-            );
         }
+        self.clone(name).await?;
+        log!(
+            "{} {}",
+            wrap_green("Successfully cloned repository"),
+            wrap_yellow(name)
+        );
         Ok(true)
     }
 

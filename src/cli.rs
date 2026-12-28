@@ -2,6 +2,7 @@ mod run;
 use crate::{colors::wrap_yellow, config::Config};
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
+use futures::stream::{self, StreamExt};
 use run::{run_command, run_script};
 
 #[derive(Parser, Debug)]
@@ -18,6 +19,9 @@ pub enum Commands {
         /// Fetch remote for local repositories
         #[arg(short, long)]
         upgrade: bool,
+        /// Maximum concurrent clones (0 = repository count)
+        #[arg(short, long, default_value_t = 0)]
+        jobs: usize,
     },
     /// Run scripts and commands
     Run {
@@ -83,40 +87,33 @@ impl Cli {
                 }
             }
 
-            Commands::Sync { upgrade } => {
-                let mut handles = Vec::new();
-                for (name, repo) in &cfg.project {
-                    let name = name.clone();
-                    let repo = repo.clone();
-                    handles.push(tokio::spawn(async move {
-                        let cloned_or_not = repo.clone_if_missing(&name).await?;
-                        if !cloned_or_not && upgrade {
-                            repo.sync(&name).await?;
+            Commands::Sync { upgrade, jobs } => {
+                let limit = if jobs == 0 { cfg.project.len() } else { jobs };
+                let results: Vec<_> =
+                    stream::iter(cfg.project.iter().map(|(name, repo)| async move {
+                        if !repo.clone_if_missing(name).await? && upgrade {
+                            repo.sync(name).await?;
                         }
                         Ok::<_, anyhow::Error>(name)
-                    }));
-                }
+                    }))
+                    .buffer_unordered(limit)
+                    .collect()
+                    .await;
 
-                let mut ok = Vec::new();
                 let mut errs = Vec::new();
-                for h in handles {
-                    match h.await {
-                        Ok(Ok(name)) => ok.push(name),
-                        Ok(Err(e)) => errs.push(e),
-                        Err(e) => errs.push(e.into()),
+                for h in results {
+                    if let Err(e) = h {
+                        errs.push(e);
                     }
                 }
 
                 if errs.is_empty() {
                     return Ok(());
                 }
-                let mut list: Vec<anyhow::Error> = Vec::new();
-                for e in errs {
-                    list.push(e);
-                }
+
                 bail!(
-                    "Failed to clone {}",
-                    list.iter().map(wrap_yellow).collect::<Vec<_>>().join(", ")
+                    "Failed to clone repository: {}",
+                    errs.iter().map(wrap_yellow).collect::<Vec<_>>().join(", ")
                 );
             }
         }

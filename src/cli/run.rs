@@ -10,7 +10,7 @@ pub fn run_script(cwd: &Path, path_to_script: impl AsRef<Path>, arg: &[String]) 
     if !status.success() {
         bail!(
             "Failed to execute {}, exited with code: {}",
-            wrap_yellow(path.display()),
+            wrap_yellow(path.strip_prefix(".")?.display()),
             wrap_yellow(status.code().unwrap_or(1))
         )
     }
