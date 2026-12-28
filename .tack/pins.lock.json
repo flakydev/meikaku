@@ -1,0 +1,34 @@
+{
+  "$declared": {
+    "crane": "github:ipetkov/crane",
+    "nixpkgs": "github:NixOS/nixpkgs/nixpkgs-unstable",
+    "rust-overlay": "github:oxalica/rust-overlay"
+  },
+  "crane": {
+    "type": "github",
+    "owner": "ipetkov",
+    "repo": "crane",
+    "rev": "d34be037e76a38deabf3b0e5605781e667f806f0",
+    "narHash": "sha256-nyuiKlVSUR0uSPxoChkjRiOyr9zib9OAqIDFeCLYntU=",
+    "lastModified": 1797626930,
+    "public": true
+  },
+  "nixpkgs": {
+    "type": "github",
+    "owner": "NixOS",
+    "repo": "nixpkgs",
+    "rev": "dc6ea0273c338051f4e9a3cbfc6f6525e1a04aa0",
+    "narHash": "sha256-Xzd94Vb2UCVgPn2bCJ3LAsga+oRiIb8/d8sUdNqcZNY=",
+    "lastModified": 1798263493,
+    "public": true
+  },
+  "rust-overlay": {
+    "type": "github",
+    "owner": "oxalica",
+    "repo": "rust-overlay",
+    "rev": "571aca634c15edf0765a67167a4aa999f04324fe",
+    "narHash": "sha256-o/hgIfdzx63lANwiyxBLifR23vVS6jK6mreNfvka6Fo=",
+    "lastModified": 1798360360,
+    "public": true
+  }
+}

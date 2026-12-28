@@ -1,0 +1,38 @@
+use std::fmt::Display;
+
+#[macro_export]
+macro_rules! __warn {
+    ($fmt:expr $(, $($arg:tt)*)?) => {
+        eprintln!(concat!("{} ", $fmt), $crate::colors::wrap_yellow("[WARN]") $(, $($arg)*)?)
+    };
+}
+pub use __warn as warn;
+
+#[macro_export]
+macro_rules! __log {
+    ($fmt:expr $(, $($arg:tt)*)?) => {
+        eprintln!(concat!("{} ", $fmt), $crate::colors::wrap_blue("[INFO]") $(, $($arg)*)?)
+    };
+}
+pub use __log as log;
+
+pub fn color_wrap(color1: &str, string: impl Display, color2: &str) -> String {
+    format!("{color1}{string}{color2}")
+}
+pub fn wrap_yellow(string: impl Display) -> String {
+    color_wrap(YELLOW, string, RESET)
+}
+pub fn wrap_blue(string: impl Display) -> String {
+    color_wrap(BLUE, string, RESET)
+}
+pub fn wrap_green(string: impl Display) -> String {
+    color_wrap(GREEN, string, RESET)
+}
+pub fn wrap_red(string: impl Display) -> String {
+    color_wrap(RED, string, RESET)
+}
+pub const RESET: &str = "\x1b[0m";
+pub const RED: &str = "\x1b[31m";
+pub const GREEN: &str = "\x1b[32m";
+pub const YELLOW: &str = "\x1b[33m";
+pub const BLUE: &str = "\x1b[34m";
