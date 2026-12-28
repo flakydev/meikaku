@@ -43,7 +43,6 @@ impl Cli {
         let cfg = Config::load()?;
 
         match cli.command {
-            // -c flag for NuCommand::new()
             Commands::Run {
                 path,
                 arg,

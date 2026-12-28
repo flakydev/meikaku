@@ -40,6 +40,11 @@
           devShells.${system}.default = craneLib.devShell {
             inputsFrom = [ pkg ];
             inherit (commonArgs) CARGO_BUILD_TARGET CARGO_BUILD_RUSTFLAGS;
+
+            packages = with pkgs; [
+              cargo-edit
+              cargo-audit
+            ];
           };
         };
     in
