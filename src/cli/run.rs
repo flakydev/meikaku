@@ -1,34 +1,53 @@
+//! Direct process execution used by the Lua `std.process` API.
+
+use super::Cli;
 use crate::diag::wrap_yellow;
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, bail};
 use std::path::Path;
 use std::process::Command;
 
-/// Execute shell script with inherited stdio
-pub fn run_script(cwd: &Path, path_to_script: impl AsRef<Path>, arg: &[String]) -> Result<()> {
-    let path = Path::new(".").join(path_to_script.as_ref());
-    let status = Command::new(&path).current_dir(cwd).args(arg).status()?;
-    if !status.success() {
-        bail!(
-            "Failed to execute {}, exited with code: {}",
-            wrap_yellow(path.strip_prefix(".")?.display()),
-            wrap_yellow(status.code().unwrap_or(1))
-        )
+impl Cli {
+    /// Execute a program directly with inherited stdio.
+    ///
+    /// `argv[0]` is the program name and the remaining entries are passed as
+    /// arguments without a shell. Empty `argv` is a no-op.
+    pub(crate) fn run_command(cwd: &Path, argv: &[String]) -> Result<()> {
+        let Some((program, program_args)) = argv.split_first() else {
+            return Ok(());
+        };
+        let status = Command::new(program)
+            .current_dir(cwd)
+            .args(program_args)
+            .status()?;
+        if !status.success() {
+            bail!(
+                "Failed to execute {}, exited with code: {}",
+                wrap_yellow(format!("{} {}", program, program_args.join(" "))),
+                wrap_yellow(status.code().unwrap_or(1))
+            )
+        }
+        Ok(())
     }
-    Ok(())
-}
-/// Execute shell command with inherited stdio
-pub fn run_command(cwd: &Path, cmd: &str) -> Result<()> {
-    let parts = shell_words::split(cmd).map_err(|e| anyhow!("Failed to parse command: {e}"))?;
-    let Some((program, args)) = parts.split_first() else {
-        return Ok(());
-    };
-    let status = Command::new(program).current_dir(cwd).args(args).status()?;
-    if !status.success() {
-        bail!(
-            "Failed to execute {}, exited with code: {}",
-            wrap_yellow(format!("{} {}", program, args.join(" "))),
-            wrap_yellow(status.code().unwrap_or(1))
-        )
+
+    /// Execute a script relative to `cwd` with inherited stdio.
+    ///
+    /// Absolute script paths are used as-is. A non-zero exit status becomes an
+    /// error containing the script path and exit code.
+    pub(crate) fn run_script(cwd: &Path, script: &str, args: &[String]) -> Result<()> {
+        let raw = Path::new(script);
+        let path = if raw.is_absolute() {
+            raw.to_path_buf()
+        } else {
+            cwd.join(raw)
+        };
+        let status = Command::new(&path).current_dir(cwd).args(args).status()?;
+        if !status.success() {
+            bail!(
+                "Failed to execute {}, exited with code: {}",
+                wrap_yellow(script),
+                wrap_yellow(status.code().unwrap_or(1))
+            )
+        }
+        Ok(())
     }
-    Ok(())
 }

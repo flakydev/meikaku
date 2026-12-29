@@ -1,14 +1,13 @@
+//! Command-line entry point for meikaku.
+
 use std::process::ExitCode;
+
 mod cli;
-mod config;
 mod diag;
-mod repo;
+mod lua;
 
-use cli::Cli;
-
-#[tokio::main]
-async fn main() -> ExitCode {
-    match Cli::run().await {
+fn main() -> ExitCode {
+    match cli::Cli::run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("{} {err:#}", diag::wrap_red("[ERROR]"));
