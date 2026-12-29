@@ -1,5 +1,6 @@
 use super::repo::Repo;
 use crate::diag::wrap_yellow;
+use anyhow::bail;
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use serde::Serialize;
@@ -13,11 +14,6 @@ pub struct Config {
 }
 
 impl Config {
-    pub const fn new() -> Self {
-        Self {
-            project: BTreeMap::new(),
-        }
-    }
     pub fn load() -> Result<Self> {
         let config_dir = dirs::config_dir()
             .context("Cannot determine config directory")?
@@ -30,21 +26,32 @@ impl Config {
             let cfg: Self = toml::from_str(&cfg_content).with_context(|| {
                 format!("Failed to parse TOML at: {}", wrap_yellow(path.display()))
             })?;
-            Ok(cfg)
-        } else {
-            let config = Self::new();
-            let toml_string =
-                toml::to_string(&config).context("Failed to serialize empty config")?;
-            if !config_dir.exists() {
-                fs::create_dir(&config_dir).with_context(|| {
-                    format!(
-                        "Failed to create config directory at {}",
-                        config_dir.display()
-                    )
-                })?;
-            }
-            fs::write(&path, toml_string).context("Cannot write config to current directory")?;
-            Ok(config)
+            return Ok(cfg);
         }
+        let project_default = Repo {
+            url: String::from("https://example.com/to/repo.git"),
+            at: String::from("/path/to/dir"),
+            branch: String::from("main"),
+            sync: None,
+        };
+        let config_default = BTreeMap::from([(String::from("default"), project_default)]);
+        let config = Self {
+            project: config_default,
+        };
+        let toml_string = toml::to_string(&config).context("Failed to serialize default config")?;
+        if !config_dir.exists() {
+            fs::create_dir(&config_dir).with_context(|| {
+                format!(
+                    "Failed to create config directory at {}",
+                    config_dir.display()
+                )
+            })?;
+        }
+        fs::write(&path, toml_string)
+            .with_context(|| format!("Cannot write config to {}", wrap_yellow(path.display())))?;
+        bail!(
+            "No configuration file was found. A default template has been generated at {}",
+            wrap_yellow(path.display())
+        )
     }
 }
