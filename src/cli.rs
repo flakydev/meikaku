@@ -1,5 +1,5 @@
 mod run;
-use crate::{colors::wrap_yellow, config::Config};
+use crate::{config::Config, diag::wrap_yellow};
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use futures::stream::{self, StreamExt};
@@ -112,8 +112,9 @@ impl Cli {
                 }
 
                 bail!(
-                    "Failed to clone repository: {}",
-                    errs.iter().map(wrap_yellow).collect::<Vec<_>>().join(", ")
+                    "Failed to clone repository: {}. Check {} for more information.",
+                    errs.iter().map(wrap_yellow).collect::<Vec<_>>().join(", "),
+                    wrap_yellow("meikaku.log")
                 );
             }
         }

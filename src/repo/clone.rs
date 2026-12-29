@@ -1,10 +1,29 @@
 use super::Repo;
-use crate::colors::{self, log, warn, wrap_green, wrap_yellow};
+use crate::diag::{self, log, warn, wrap_green, wrap_yellow};
 
 use anyhow::{Context, Result, bail};
 use tokio::process::Command;
 
+use std::sync::Arc;
+use tokio::{fs::OpenOptions, sync::Mutex};
+
 impl Repo {
+    async fn append_log(data: impl AsRef<[u8]>) -> Result<()> {
+        let path = std::env::current_dir()
+            .context("Cannot determine current directory.")?
+            .join("meikaku.log");
+
+        let file = Arc::new(Mutex::new(
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .await?,
+        ));
+        let file = Arc::clone(&file);
+        diag::write(&file, data).await?;
+        Ok(())
+    }
     /// Full repository clone into the specified directory.
     async fn clone(&self, name: &str) -> Result<()> {
         let path = self.repo_path(name)?;
@@ -17,11 +36,12 @@ impl Repo {
             .with_context(|| {
                 format!(
                     "Failed to spawn {} — is it installed and on PATH?",
-                    colors::wrap_yellow("git clone"),
+                    wrap_yellow("git clone"),
                 )
             })?;
         if !cmd.status.success() {
-            bail!("{}", colors::wrap_yellow(name));
+            Self::append_log(&cmd.stderr).await?;
+            bail!("{}", wrap_yellow(name));
         }
         Ok(())
     }
@@ -43,15 +63,12 @@ impl Repo {
                 .with_context(|| {
                     format!(
                         "Failed to spawn {} — is it installed and on PATH?",
-                        colors::wrap_yellow("git")
+                        wrap_yellow("git")
                     )
                 })?;
 
             if !output.status.success() {
-                bail!(
-                    "{} is not a Git repository!",
-                    colors::wrap_yellow(path.display()),
-                );
+                bail!("{} is not a Git repository!", wrap_yellow(path.display()));
             }
             return Ok(false);
         }
@@ -82,7 +99,7 @@ impl Repo {
             .with_context(|| {
                 format!(
                     "Failed to spawn {} — is it installed and on PATH?",
-                    colors::wrap_yellow("git")
+                    wrap_yellow("git")
                 )
             })?;
         let upstream_ref = format!("refs/remotes/origin/{}", self.branch);
@@ -95,16 +112,16 @@ impl Repo {
             .with_context(|| {
                 format!(
                     "Failed to spawn {} — is it installed and on PATH?",
-                    colors::wrap_yellow("git")
+                    wrap_yellow("git")
                 )
             })?;
 
         if !output.status.success() {
             bail!(
                 "Branch {} not found in {} for repository {}",
-                colors::wrap_yellow(&self.branch),
-                colors::wrap_yellow("origin"),
-                colors::wrap_yellow(name),
+                wrap_yellow(&self.branch),
+                wrap_yellow("origin"),
+                wrap_yellow(name),
             );
         }
         log!(

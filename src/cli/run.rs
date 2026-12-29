@@ -1,4 +1,4 @@
-use crate::colors::wrap_yellow;
+use crate::diag::wrap_yellow;
 use anyhow::{Result, anyhow, bail};
 use std::path::Path;
 use std::process::Command;

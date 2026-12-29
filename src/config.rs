@@ -1,5 +1,5 @@
 use super::repo::Repo;
-use crate::colors;
+use crate::diag::wrap_yellow;
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use serde::Serialize;
@@ -25,16 +25,10 @@ impl Config {
         let path = config_dir.join("meikaku.toml");
         if path.exists() {
             let cfg_content = std::fs::read_to_string(&path).with_context(|| {
-                format!(
-                    "Cannot read config at: {}",
-                    colors::wrap_yellow(path.display())
-                )
+                format!("Cannot read config at: {}", wrap_yellow(path.display()))
             })?;
             let cfg: Self = toml::from_str(&cfg_content).with_context(|| {
-                format!(
-                    "Failed to parse TOML at: {}",
-                    colors::wrap_yellow(path.display())
-                )
+                format!("Failed to parse TOML at: {}", wrap_yellow(path.display()))
             })?;
             Ok(cfg)
         } else {
