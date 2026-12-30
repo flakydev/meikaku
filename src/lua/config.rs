@@ -1,6 +1,6 @@
 //! Configuration model, loading, and validation for `init.lua`.
 
-use crate::diag::wrap_yellow;
+use crate::diag::{log, wrap_yellow};
 use anyhow::{Context, Result, anyhow, bail};
 use mlua::{Function, RegistryKey, Table, Value};
 use std::cell::RefCell;
@@ -46,56 +46,73 @@ const DEFAULT_CONFIG: &str = r#"meikaku.project("default", {
 
 meikaku.task("sync", {
   run = function()
+    --[[ std.project.sync(
+        <list of projects>,
+        <amount of cloning at the same time>,
+        <whether you want the projects to fetch latest or not>
+        ) ]]--
     std.project.sync({ "default" }, 4, false)
   end,
 })
 "#;
 
-impl Config {
-    /// Find, parse, and validate `~/.config/meikaku/init.lua`.
-    ///
-    /// Writes a template and returns an error if the file does not exist.
-    pub(crate) fn load(lua: &mlua::Lua) -> Result<Self> {
-        let config_dir = dirs::config_dir()
-            .context("Cannot determine config directory")?
-            .join("meikaku");
-        let path = config_dir.join("init.lua");
+/// Writes a template and returns an error if `~/.config/meikaku/init.lua` does not exist.
+pub fn create_config() -> Result<()> {
+    let config_dir = dirs::config_dir()
+        .context("Cannot determine config directory")?
+        .join("meikaku");
+    let path = config_dir.join("init.lua");
+    if path.exists() {
+        bail!("{} already existed.", wrap_yellow(path.display()))
+    }
+    fs::create_dir_all(&config_dir).with_context(|| {
+        format!(
+            "Failed to create config directory at {}",
+            config_dir.display()
+        )
+    })?;
 
-        if !path.exists() {
-            fs::create_dir_all(&config_dir).with_context(|| {
-                format!(
-                    "Failed to create config directory at {}",
-                    config_dir.display()
-                )
-            })?;
-            fs::write(&path, DEFAULT_CONFIG).with_context(|| {
-                format!("Cannot write config to {}", wrap_yellow(path.display()))
-            })?;
-            bail!(
-                "No configuration file was found. A default template has been generated at {}",
-                wrap_yellow(path.display())
-            );
-        }
+    fs::write(&path, DEFAULT_CONFIG)
+        .with_context(|| format!("Cannot write config to {}", wrap_yellow(path.display())))?;
 
-        let source = fs::read_to_string(&path)
-            .with_context(|| format!("Cannot read config at: {}", wrap_yellow(path.display())))?;
-        let shared = Rc::new(RefCell::new(Self::default()));
-        Self::register_declarations(lua, Rc::clone(&shared))
-            .map_err(|error| anyhow!("{error}"))
-            .context("Failed to register configuration API")?;
+    log!(
+        "A default template was written to {}",
+        wrap_yellow(path.display())
+    );
 
-        lua.load(&source)
-            .set_name(path.display().to_string())
-            .exec()
-            .map_err(|error| anyhow!("{error}"))
-            .with_context(|| {
-                format!("Failed to load config at: {}", wrap_yellow(path.display()))
-            })?;
+    Ok(())
+}
+/// Find, parse, and validate `~/.config/meikaku/init.lua`.
+pub fn load(lua: &mlua::Lua) -> Result<Config> {
+    let config_dir = dirs::config_dir()
+        .context("Cannot determine config directory")?
+        .join("meikaku");
+    let path = config_dir.join("init.lua");
 
-        let config = std::mem::take(&mut *shared.borrow_mut());
-        Ok(config)
+    if !path.exists() {
+        create_config()?;
+        bail!("No configuration file was found");
     }
 
+    let source = fs::read_to_string(&path)
+        .with_context(|| format!("Cannot read config at: {}", wrap_yellow(path.display())))?;
+    let shared = Rc::new(RefCell::new(Config::default()));
+    Config::register_declarations(lua, Rc::clone(&shared))
+        .map_err(|error| anyhow!("{error}"))
+        .context("Failed to register configuration API")?;
+
+    lua.load(&source)
+        .set_name(path.display().to_string())
+        .exec()
+        .map_err(|error| anyhow!("{error}"))
+        .with_context(|| format!("Failed to load config at: {}", wrap_yellow(path.display())))?;
+
+    let config = shared.take();
+
+    Ok(config)
+}
+
+impl Config {
     /// Expose `meikaku.project` and `meikaku.task` to the Lua config file.
     fn register_declarations(lua: &mlua::Lua, config: Rc<RefCell<Self>>) -> mlua::Result<()> {
         let meikaku = lua.create_table()?;

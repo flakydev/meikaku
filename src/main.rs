@@ -7,7 +7,7 @@ mod diag;
 mod lua;
 
 fn main() -> ExitCode {
-    match cli::Cli::run() {
+    match cli::run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("{} {err:#}", diag::wrap_red("[ERROR]"));

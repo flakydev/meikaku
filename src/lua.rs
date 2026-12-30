@@ -22,7 +22,7 @@ impl Lua {
 
     /// Load `init.lua` into this Lua state and return its configuration.
     pub(crate) fn load_config(&self) -> Result<Config> {
-        Config::load(&self.0)
+        config::load(&self.0)
     }
 
     /// Register `std.*` for a task running in `cwd`.
