@@ -38,25 +38,68 @@ pub struct Task {
 }
 
 /// Template written to `init.lua` when no configuration exists.
-const DEFAULT_CONFIG: &str = r#"meikaku.project("default", {
+const DEFAULT_CONFIG: &str = r#"-- meikaku configuration (~/.config/meikaku/init.lua)
+--
+-- Run a project task with: mei <task> -p <project> [args...]
+-- Without -p, only global `meikaku.task` tasks are available and run in the current directory.
+
+meikaku.project("default", {
   url = "https://example.com/to/project.git",
-  at = "/path/to/dir",
+  at = "/path/to/projects", -- checkout path is <at>/<project name>
   branch = "main",
+  sync = true, -- optional; false skips fetching an existing checkout
+  tasks = {
+    -- `ctx` is derived for each run:
+    --   ctx.name  project name when invoked with -p
+    --   ctx.cwd   project checkout directory
+    --   ctx.args  CLI arguments after the task (1-indexed array)
+    greet = {
+      run = function(ctx)
+        local target = ctx.args[1] or "world"
+        -- Run a command directly (no shell); stdio is inherited.
+        std.process.run({ "echo", "hello " .. target .. " from " .. ctx.name })
+      end,
+    },
+
+    build = {
+      run = function(ctx)
+        local argv = { "cargo", "build" }
+        if #ctx.args == 0 then
+          -- Default when called as `mei build -p default`.
+          table.insert(argv, "--profile")
+          table.insert(argv, "dev")
+        else
+          -- Forward args, e.g. `mei build -p default --release --verbose`.
+          for _, arg in ipairs(ctx.args) do
+            table.insert(argv, arg)
+          end
+        end
+        std.process.run(argv)
+      end,
+    },
+
+    check = {
+      run = function(ctx)
+        -- Run a script relative to ctx.cwd; the argument list is optional.
+        std.process.script("scripts/check.sh", ctx.args)
+      end,
+    },
+  },
 })
 
+-- Global task (also the fallback if a project has no task with this name).
 meikaku.task("sync", {
   run = function()
-    --[[ std.project.sync(
-        <list of projects>,
-        <amount of cloning at the same time>,
-        <whether you want the projects to fetch latest or not>
-        ) ]]--
+    -- std.project.sync(projects, concurrency, upgrade?)
+    -- concurrency 0 = all at once; upgrade true fetches existing checkouts.
     std.project.sync({ "default" }, 4, false)
   end,
 })
 "#;
 
-/// Writes a template and returns an error if `~/.config/meikaku/init.lua` does not exist.
+/// Write the default template to `~/.config/meikaku/init.lua` (used by `mei init`).
+///
+/// Returns an error if the file already exists or cannot be written.
 pub fn create_config() -> Result<()> {
     let config_dir = dirs::config_dir()
         .context("Cannot determine config directory")?
@@ -82,7 +125,11 @@ pub fn create_config() -> Result<()> {
 
     Ok(())
 }
+
 /// Find, parse, and validate `~/.config/meikaku/init.lua`.
+///
+/// Creates the default template and returns an error if the file does not exist.
+/// Returns an error if the file cannot be read or fails validation/execution.
 pub fn load(lua: &mlua::Lua) -> Result<Config> {
     let config_dir = dirs::config_dir()
         .context("Cannot determine config directory")?

@@ -35,11 +35,11 @@ impl Lua {
     pub(crate) fn run_task(
         &self,
         task: &Task,
-        project: Option<&str>,
+        name: Option<&str>,
         cwd: &Path,
         args: &[String],
     ) -> Result<()> {
-        self.call_task(task, project, cwd, args)
+        self.call_task(task, name, cwd, args)
             .map_err(|error| anyhow!("{error}"))
     }
 
@@ -47,13 +47,13 @@ impl Lua {
     fn call_task(
         &self,
         task: &Task,
-        project: Option<&str>,
+        name: Option<&str>,
         cwd: &Path,
         args: &[String],
     ) -> mlua::Result<()> {
         let ctx = self.0.create_table()?;
-        if let Some(name) = project {
-            ctx.set("project", name)?;
+        if let Some(name) = name {
+            ctx.set("name", name)?;
         }
         ctx.set("cwd", cwd.to_string_lossy().into_owned())?;
 
