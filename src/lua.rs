@@ -5,7 +5,7 @@ mod project;
 mod stdlib;
 
 use crate::lua::config::{Config, Task};
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use mlua::Function;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -26,7 +26,7 @@ impl Lua {
     }
 
     /// Register `std.*` for a task running in `cwd`.
-    pub(crate) fn register(
+    pub(crate) fn register_stdlib(
         &self,
         config: Rc<Config>,
         cwd: PathBuf,
@@ -40,18 +40,6 @@ impl Lua {
 
     /// Call a task's Lua function with its `ctx` table.
     pub(crate) fn run_task(
-        &self,
-        task: &Task,
-        name: Option<&str>,
-        cwd: &Path,
-        args: &[String],
-    ) -> Result<()> {
-        self.call_task(task, name, cwd, args)
-            .map_err(|error| anyhow!("{error}"))
-    }
-
-    /// Build and invoke the task callback, returning raw Lua errors.
-    fn call_task(
         &self,
         task: &Task,
         name: Option<&str>,

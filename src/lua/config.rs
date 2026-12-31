@@ -2,7 +2,7 @@
 
 pub use super::project::{Project, Task};
 use crate::diag::{log, warn, wrap_yellow};
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use mlua::{Function, Table, Value};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -79,7 +79,7 @@ meikaku.task("sync", {
 "#;
 
 /// Write the default template to `~/.config/meikaku/init.lua` if it does not exist.
-pub fn create_config() -> Result<()> {
+pub fn write_template() -> Result<()> {
     let config_dir = dirs::config_dir()
         .context("Cannot determine config directory")?
         .join("meikaku");
@@ -117,7 +117,11 @@ pub fn load(lua: &mlua::Lua) -> Result<Config> {
     let path = config_dir.join("init.lua");
 
     if !path.exists() {
-        create_config()?;
+        bail!(
+            "{} does not exist. Use {} to bootstrap a template or provide one yourself.",
+            wrap_yellow(path.display()),
+            wrap_yellow("mei --init")
+        )
     }
 
     let source = fs::read_to_string(&path)
