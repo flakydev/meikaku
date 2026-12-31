@@ -1,7 +1,8 @@
 //! Git clone and fetch operations for projects.
 
+use super::Project;
 use crate::diag::{log, warn, wrap_green, wrap_yellow};
-use crate::lua::config::{Config, Project};
+use crate::lua::config::Config;
 use anyhow::{Context, Result, anyhow, bail};
 use futures::stream::{self, StreamExt};
 use std::io::Write;

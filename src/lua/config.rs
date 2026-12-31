@@ -1,8 +1,9 @@
 //! Configuration model, loading, and validation for `init.lua`.
 
-use crate::diag::{log, wrap_yellow};
-use anyhow::{Context, Result, anyhow, bail};
-use mlua::{Function, RegistryKey, Table, Value};
+pub use super::project::{Project, Task};
+use crate::diag::{log, warn, wrap_yellow};
+use anyhow::{Context, Result, anyhow};
+use mlua::{Function, Table, Value};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
@@ -15,26 +16,6 @@ pub struct Config {
     pub(crate) projects: BTreeMap<String, Project>,
     /// Top-level tasks keyed by task name.
     pub(crate) tasks: BTreeMap<String, Task>,
-}
-
-/// A project managed by meikaku.
-pub struct Project {
-    /// Remote URL passed to `git clone`.
-    pub(crate) url: String,
-    /// Base directory where the project checkout is stored.
-    pub(crate) at: String,
-    /// Branch expected on the `origin` remote.
-    pub(crate) branch: String,
-    /// Optional opt-out for syncing an existing checkout.
-    pub(crate) sync: Option<bool>,
-    /// Tasks scoped to this project.
-    pub(crate) tasks: BTreeMap<String, Task>,
-}
-
-/// A task backed by a Lua function stored in the Lua registry.
-pub struct Task {
-    /// Registry key for the task's `run(ctx)` function.
-    pub(crate) run: RegistryKey,
 }
 
 /// Template written to `init.lua` when no configuration exists.
@@ -57,7 +38,7 @@ meikaku.project("default", {
       run = function(ctx)
         local target = ctx.args[1] or "world"
         -- Run a command directly (no shell); stdio is inherited.
-        std.process.run({ "echo", "hello " .. target .. " from " .. ctx.name })
+        std.run({ "echo", "hello " .. target .. " from " .. ctx.name })
       end,
     },
 
@@ -74,14 +55,14 @@ meikaku.project("default", {
             table.insert(argv, arg)
           end
         end
-        std.process.run(argv)
+        std.run(argv)
       end,
     },
 
     check = {
       run = function(ctx)
         -- Run a script relative to ctx.cwd; the argument list is optional.
-        std.process.script("scripts/check.sh", ctx.args)
+        std.script("scripts/check.sh", ctx.args)
       end,
     },
   },
@@ -90,23 +71,22 @@ meikaku.project("default", {
 -- Global task (also the fallback if a project has no task with this name).
 meikaku.task("sync", {
   run = function()
-    -- std.project.sync(projects, concurrency, upgrade?)
+    -- std.sync(projects, concurrency, upgrade?)
     -- concurrency 0 = all at once; upgrade true fetches existing checkouts.
-    std.project.sync({ "default" }, 4, false)
+    std.sync({ "default" }, 4, false)
   end,
 })
 "#;
 
-/// Write the default template to `~/.config/meikaku/init.lua` (used by `mei init`).
-///
-/// Returns an error if the file already exists or cannot be written.
+/// Write the default template to `~/.config/meikaku/init.lua` if it does not exist.
 pub fn create_config() -> Result<()> {
     let config_dir = dirs::config_dir()
         .context("Cannot determine config directory")?
         .join("meikaku");
     let path = config_dir.join("init.lua");
     if path.exists() {
-        bail!("{} already existed.", wrap_yellow(path.display()))
+        warn!("{} already existed.", wrap_yellow(path.display()));
+        return Ok(());
     }
     fs::create_dir_all(&config_dir).with_context(|| {
         format!(
@@ -128,8 +108,8 @@ pub fn create_config() -> Result<()> {
 
 /// Find, parse, and validate `~/.config/meikaku/init.lua`.
 ///
-/// Creates the default template and returns an error if the file does not exist.
-/// Returns an error if the file cannot be read or fails validation/execution.
+/// Creates the default template if missing and returns an error if the file
+/// cannot be read or fails validation/execution.
 pub fn load(lua: &mlua::Lua) -> Result<Config> {
     let config_dir = dirs::config_dir()
         .context("Cannot determine config directory")?
@@ -138,7 +118,6 @@ pub fn load(lua: &mlua::Lua) -> Result<Config> {
 
     if !path.exists() {
         create_config()?;
-        bail!("No configuration file was found");
     }
 
     let source = fs::read_to_string(&path)

@@ -1,3 +1,0 @@
-Cloning into '/home/flaky/.config/meikaku/path/to/dir/default'...
-fatal: repository 'https://example.com/to/repo.git/' not found
-fatal: could not create leading directories of '/path/to/dir/default': Permission denied

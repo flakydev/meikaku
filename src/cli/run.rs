@@ -1,4 +1,4 @@
-//! Direct process execution used by the Lua `std.process` API.
+//! Direct process execution used by the Lua `std.run` and `std.script` APIs.
 
 use super::Cli;
 use crate::diag::wrap_yellow;

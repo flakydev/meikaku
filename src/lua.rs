@@ -1,8 +1,8 @@
 //! Lua host wrapper and built-in `std` namespace.
 
 pub mod config;
-mod process;
 mod project;
+mod stdlib;
 
 use crate::lua::config::{Config, Task};
 use anyhow::{Result, anyhow};
@@ -26,9 +26,16 @@ impl Lua {
     }
 
     /// Register `std.*` for a task running in `cwd`.
-    pub(crate) fn register(&self, config: Rc<Config>, cwd: PathBuf, handle: Handle) -> Result<()> {
-        self.register_std(config, cwd, handle)
-            .map_err(|error| anyhow!("{error}"))
+    pub(crate) fn register(
+        &self,
+        config: Rc<Config>,
+        cwd: PathBuf,
+        handle: Handle,
+    ) -> mlua::Result<()> {
+        let std_table = self.0.create_table()?;
+        self.0.globals().set("std", &std_table)?;
+        self.register_std(&std_table, cwd, config, handle)?;
+        Ok(())
     }
 
     /// Call a task's Lua function with its `ctx` table.
@@ -65,21 +72,5 @@ impl Lua {
 
         let callback: Function = self.0.registry_value(&task.run)?;
         callback.call::<()>(ctx)
-    }
-
-    /// Register the standard library tables without wrapping errors.
-    fn register_std(&self, config: Rc<Config>, cwd: PathBuf, handle: Handle) -> mlua::Result<()> {
-        let std_table = self.0.create_table()?;
-
-        let process = self.0.create_table()?;
-        self.register_process(&process, cwd)?;
-        std_table.set("process", process)?;
-
-        let project = self.0.create_table()?;
-        self.register_project(&project, config, handle)?;
-        std_table.set("project", project)?;
-
-        self.0.globals().set("std", std_table)?;
-        Ok(())
     }
 }

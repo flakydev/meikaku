@@ -2,13 +2,30 @@
 
 mod clone;
 
-use super::Lua;
-use super::config::{Config, Project};
 use anyhow::{Context, Result};
-use mlua::Table;
+use mlua::RegistryKey;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
-use tokio::runtime::Handle;
+
+/// A project managed by meikaku.
+pub struct Project {
+    /// Remote URL passed to `git clone`.
+    pub(crate) url: String,
+    /// Base directory where the project checkout is stored.
+    pub(crate) at: String,
+    /// Branch expected on the `origin` remote.
+    pub(crate) branch: String,
+    /// Optional opt-out for syncing an existing checkout.
+    pub(crate) sync: Option<bool>,
+    /// Tasks scoped to this project.
+    pub(crate) tasks: BTreeMap<String, Task>,
+}
+
+/// A task backed by a Lua function stored in the Lua registry.
+pub struct Task {
+    /// Registry key for the task's `run(ctx)` function.
+    pub(crate) run: RegistryKey,
+}
 
 impl Project {
     /// Resolve the project checkout path `<at>/<name>`, expanding `~` and variables.
@@ -29,35 +46,5 @@ impl Project {
             path.to_path_buf()
         };
         Ok(base.join(name))
-    }
-}
-
-impl Lua {
-    /// Register `std.project.sync(projects, concurrency, upgrade?)`.
-    pub(super) fn register_project(
-        &self,
-        table: &Table,
-        config: Rc<Config>,
-        handle: Handle,
-    ) -> mlua::Result<()> {
-        table.set(
-            "sync",
-            self.0.create_function(
-                move |_, (projects, concurrency, upgrade): (Table, usize, Option<bool>)| {
-                    let names = projects
-                        .sequence_values::<String>()
-                        .collect::<mlua::Result<Vec<_>>>()?;
-                    handle
-                        .block_on(config.sync_projects(
-                            &names,
-                            concurrency,
-                            upgrade.unwrap_or(false),
-                        ))
-                        .map_err(|error| mlua::Error::RuntimeError(format!("{error:#}")))?;
-                    Ok(())
-                },
-            )?,
-        )?;
-        Ok(())
     }
 }
