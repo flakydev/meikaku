@@ -1,64 +1,35 @@
-//! Lua host wrapper and built-in `std` namespace.
+//! Lua host helpers for config loading and task execution.
 
 pub mod config;
 mod project;
 mod stdlib;
 
-use crate::lua::config::{Config, Task};
-use anyhow::Result;
+pub(crate) use stdlib::bind_task;
+
+use crate::lua::config::Task;
 use mlua::Function;
-use std::path::{Path, PathBuf};
-use std::rc::Rc;
-use tokio::runtime::Handle;
+use std::path::Path;
 
-/// Thin wrapper around the Lua state used for config and tasks.
-pub struct Lua(mlua::Lua);
-
-impl Lua {
-    /// Create a Lua state with the standard libraries loaded.
-    pub(crate) fn new() -> Self {
-        Self(mlua::Lua::new())
+/// Call a task's Lua function with its fresh `ctx` table.
+pub(crate) fn run_task(
+    lua: &mlua::Lua,
+    task: &Task,
+    name: Option<&str>,
+    cwd: &Path,
+    args: &[String],
+) -> mlua::Result<()> {
+    let ctx = lua.create_table()?;
+    if let Some(name) = name {
+        ctx.set("name", name)?;
     }
+    ctx.set("cwd", cwd.to_string_lossy().into_owned())?;
 
-    /// Load `init.lua` into this Lua state and return its configuration.
-    pub(crate) fn load_config(&self) -> Result<Config> {
-        config::load(&self.0)
+    let lua_args = lua.create_table()?;
+    for (index, arg) in args.iter().enumerate() {
+        lua_args.set(index + 1, arg.as_str())?;
     }
+    ctx.set("args", lua_args)?;
 
-    /// Register `std.*` for a task running in `cwd`.
-    pub(crate) fn register_stdlib(
-        &self,
-        config: Rc<Config>,
-        cwd: PathBuf,
-        handle: Handle,
-    ) -> mlua::Result<()> {
-        let std_table = self.0.create_table()?;
-        self.0.globals().set("std", &std_table)?;
-        self.register_std(&std_table, cwd, config, handle)?;
-        Ok(())
-    }
-
-    /// Call a task's Lua function with its `ctx` table.
-    pub(crate) fn run_task(
-        &self,
-        task: &Task,
-        name: Option<&str>,
-        cwd: &Path,
-        args: &[String],
-    ) -> mlua::Result<()> {
-        let ctx = self.0.create_table()?;
-        if let Some(name) = name {
-            ctx.set("name", name)?;
-        }
-        ctx.set("cwd", cwd.to_string_lossy().into_owned())?;
-
-        let lua_args = self.0.create_table()?;
-        for (index, arg) in args.iter().enumerate() {
-            lua_args.set(index + 1, arg.as_str())?;
-        }
-        ctx.set("args", lua_args)?;
-
-        let callback: Function = self.0.registry_value(&task.run)?;
-        callback.call::<()>(ctx)
-    }
+    let callback: Function = lua.registry_value(&task.run)?;
+    callback.call::<()>(ctx)
 }

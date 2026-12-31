@@ -3,11 +3,10 @@
 pub use super::project::{Project, Task};
 use crate::diag::{log, warn, wrap_yellow};
 use anyhow::{Context, Result, anyhow, bail};
-use mlua::{Function, Table, Value};
-use std::cell::RefCell;
+use mlua::{Function, MultiValue, Table, Value};
 use std::collections::BTreeMap;
 use std::fs;
-use std::rc::Rc;
+use std::path::Path;
 
 /// Parsed meikaku configuration.
 #[derive(Default)]
@@ -23,6 +22,9 @@ const DEFAULT_CONFIG: &str = r#"-- meikaku configuration (~/.config/meikaku/init
 --
 -- Run a project task with: mei <task> -p <project> [args...]
 -- Without -p, only global `meikaku.task` tasks are available and run in the current directory.
+--
+-- Split config across files with std.import (relative to ~/.config/meikaku; also ~ and absolute):
+-- std.import("projects.lua")
 
 meikaku.project("default", {
   url = "https://example.com/to/project.git",
@@ -108,8 +110,7 @@ pub fn write_template() -> Result<()> {
 
 /// Find, parse, and validate `~/.config/meikaku/init.lua`.
 ///
-/// Creates the default template if missing and returns an error if the file
-/// cannot be read or fails validation/execution.
+/// Creates the default template if missing and returns an error if the file cannot be read or fails validation/execution.
 pub fn load(lua: &mlua::Lua) -> Result<Config> {
     let config_dir = dirs::config_dir()
         .context("Cannot determine config directory")?
@@ -126,60 +127,115 @@ pub fn load(lua: &mlua::Lua) -> Result<Config> {
 
     let source = fs::read_to_string(&path)
         .with_context(|| format!("Cannot read config at: {}", wrap_yellow(path.display())))?;
-    let shared = Rc::new(RefCell::new(Config::default()));
-    Config::register_declarations(lua, Rc::clone(&shared))
+
+    let projects = lua.create_table().map_err(|error| anyhow!("{error}"))?;
+    let tasks = lua.create_table().map_err(|error| anyhow!("{error}"))?;
+
+    // Callbacks stage specs in these tables; the originals stay here for parsing later.
+    Config::bind_declarations(lua, projects.clone(), tasks.clone())
         .map_err(|error| anyhow!("{error}"))
-        .context("Failed to register configuration API")?;
+        .context("Failed to bind configuration API")?;
+
+    // `std.import` must exist before `init.lua` runs.
+    // `run`, `script`, and `sync` are added after the task is resolved.
+    let std_table = lua.create_table().map_err(|error| anyhow!("{error}"))?;
+
+    std_table
+        .set(
+            "import",
+            lua.create_function(move |lua, raw: String| {
+                let expanded = shellexpand::full(&raw).map_err(|error| {
+                    mlua::Error::RuntimeError(format!(
+                        "Could not expand import path `{raw}`: {error}"
+                    ))
+                })?;
+                let resolved = Path::new(expanded.as_ref());
+                let resolved = if resolved.is_absolute() {
+                    resolved.to_path_buf()
+                } else {
+                    config_dir.join(resolved)
+                };
+
+                let source = fs::read_to_string(&resolved).map_err(|error| {
+                    mlua::Error::RuntimeError(format!(
+                        "Cannot import `{}`: {error}",
+                        resolved.display()
+                    ))
+                })?;
+
+                lua.load(&source).call::<MultiValue>(())
+            })
+            .map_err(|error| anyhow!("{error}"))?,
+        )
+        .map_err(|error| anyhow!("{error}"))?;
+    lua.globals()
+        .set("std", std_table)
+        .map_err(|error| anyhow!("{error}"))?;
 
     lua.load(&source)
-        .set_name(path.display().to_string())
         .exec()
         .map_err(|error| anyhow!("{error}"))
         .with_context(|| format!("Failed to load config at: {}", wrap_yellow(path.display())))?;
 
-    let config = shared.take();
-
-    Ok(config)
+    Config::from_declarations(lua, &projects, &tasks)
+        .map_err(|error| anyhow!("{error}"))
+        .with_context(|| format!("Failed to parse config at: {}", wrap_yellow(path.display())))
 }
 
 impl Config {
     /// Expose `meikaku.project` and `meikaku.task` to the Lua config file.
-    fn register_declarations(lua: &mlua::Lua, config: Rc<RefCell<Self>>) -> mlua::Result<()> {
+    fn bind_declarations(lua: &mlua::Lua, projects: Table, tasks: Table) -> mlua::Result<()> {
         let meikaku = lua.create_table()?;
 
-        let project_config = Rc::clone(&config);
         meikaku.set(
             "project",
-            lua.create_function(move |lua, (name, spec): (String, Table)| {
-                let project = Self::parse_project(lua, &name, &spec)?;
-                let mut config = project_config.borrow_mut();
-                if config.projects.contains_key(&name) {
+            lua.create_function(move |_, (name, spec): (String, Table)| {
+                if projects.contains_key(name.as_str())? {
                     return Err(Self::error(format!(
                         "Project `{name}` is defined more than once"
                     )));
                 }
-                config.projects.insert(name, project);
+                projects.set(name, spec)?;
                 Ok(())
             })?,
         )?;
 
         meikaku.set(
             "task",
-            lua.create_function(move |lua, (name, spec): (String, Table)| {
-                let task = Self::parse_task(lua, &name, &spec)?;
-                let mut config = config.borrow_mut();
-                if config.tasks.contains_key(&name) {
+            lua.create_function(move |_, (name, spec): (String, Table)| {
+                if tasks.contains_key(name.as_str())? {
                     return Err(Self::error(format!(
                         "Task `{name}` is defined more than once"
                     )));
                 }
-                config.tasks.insert(name, task);
+                tasks.set(name, spec)?;
                 Ok(())
             })?,
         )?;
 
         lua.globals().set("meikaku", meikaku)?;
         Ok(())
+    }
+
+    /// Build the final configuration from declarations staged in Lua tables.
+    fn from_declarations(lua: &mlua::Lua, projects: &Table, tasks: &Table) -> mlua::Result<Self> {
+        let mut config = Self::default();
+
+        for pair in projects.pairs::<String, Table>() {
+            let (name, spec) = pair?;
+            config
+                .projects
+                .insert(name.clone(), Self::parse_project(lua, &name, &spec)?);
+        }
+
+        for pair in tasks.pairs::<String, Table>() {
+            let (name, spec) = pair?;
+            config
+                .tasks
+                .insert(name.clone(), Self::parse_task(lua, &name, &spec)?);
+        }
+
+        Ok(config)
     }
 
     /// Parse a `{ run = function(ctx) ... end }` task definition.

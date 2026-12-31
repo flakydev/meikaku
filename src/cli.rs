@@ -2,8 +2,8 @@
 
 pub mod run;
 
-use crate::lua::Lua;
-use crate::{diag::wrap_yellow, lua::config};
+use crate::diag::wrap_yellow;
+use crate::lua::{self, config};
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Parser;
 use std::rc::Rc;
@@ -37,8 +37,8 @@ pub fn run() -> Result<()> {
         return Ok(());
     }
 
-    let lua = Lua::new();
-    let config = Rc::new(lua.load_config()?);
+    let lua = mlua::Lua::new();
+    let config = Rc::new(config::load(&lua)?);
 
     if let Some(tasks) = &cli.task {
         let (task, cwd) = if let Some(name) = &cli.project {
@@ -66,10 +66,15 @@ pub fn run() -> Result<()> {
 
         let runtime = tokio::runtime::Runtime::new().context("Failed to start async runtime")?;
 
-        lua.register_stdlib(Rc::clone(&config), cwd.clone(), runtime.handle().clone())
-            .map_err(|error| anyhow!("{error}"))?;
+        lua::bind_task(
+            &lua,
+            Rc::clone(&config),
+            cwd.clone(),
+            runtime.handle().clone(),
+        )
+        .map_err(|error| anyhow!("{error}"))?;
 
-        lua.run_task(task, cli.project.as_deref(), &cwd, &cli.args)
+        lua::run_task(&lua, task, cli.project.as_deref(), &cwd, &cli.args)
             .map_err(|error| anyhow!("{error}"))
             .with_context(|| format!("Task {} failed", wrap_yellow(tasks)))?;
         return Ok(());
