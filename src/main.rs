@@ -6,7 +6,6 @@ mod cli;
 mod config;
 mod diag;
 mod lua;
-mod lua_helper;
 mod project;
 
 fn main() -> ExitCode {

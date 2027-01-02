@@ -18,7 +18,7 @@ pub struct Project {
     pub(crate) branch: String,
     /// Optional opt-out from fetching an existing checkout.
     pub(crate) sync: Option<bool>,
-    /// Tasks declared with `meikaku.task({ "this-project", ... }, name, spec)`.
+    /// Tasks declared with `std.task({ "this-project", ... }, name, spec)`.
     pub(crate) tasks: BTreeMap<String, Task>,
 }
 
