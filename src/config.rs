@@ -1,4 +1,4 @@
-//! Loading, validating, and storing `~/.config/meikaku/init.lua`.
+//! Configuration types, loading, and path resolution.
 //!
 //! Config files are executable Lua, and imports run inline, so loading happens
 //! in two phases:
@@ -13,11 +13,14 @@
 use crate::diag::{log, warn, wrap_yellow};
 use crate::project::{Project, Task};
 use anyhow::{Context, Result, anyhow, bail};
-use futures::stream::{self, StreamExt};
-use mlua::{Function, Table};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+
+mod loader;
+mod paths;
+mod sync;
+
+pub use paths::resolve_config_path;
 
 /// Final validated configuration returned by [`load`].
 pub struct Config {
@@ -28,59 +31,11 @@ pub struct Config {
 }
 
 /// Template written to `init.lua` when no configuration exists.
-const DEFAULT_CONFIG: &str = include_str!("default_config.lua");
-
-/// Config-time Lua prelude that defines `std.project`, `std.task`, `std.exists`,
-/// and `std.import`.
-const STD_PRELUDE: &str = include_str!("std.lua");
-
-/// Return the meikaku config directory: `~/.config/meikaku`.
-fn config_dir() -> Result<PathBuf> {
-    Ok(dirs::config_dir()
-        .context("Cannot determine config directory")?
-        .join("meikaku"))
-}
-
-/// Expand `raw` and resolve relative paths against `base`.
-fn resolve_path(base: &Path, raw: &str) -> Result<PathBuf> {
-    let expanded = shellexpand::full(raw).with_context(|| format!("Could not expand `{raw}`"))?;
-    let path = Path::new(expanded.as_ref());
-    Ok(if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        base.join(path)
-    })
-}
-
-/// Expand `raw` and resolve relative paths against the meikaku config directory.
-pub fn resolve_config_path(raw: &str) -> Result<PathBuf> {
-    resolve_path(&config_dir()?, raw)
-}
-
-/// Expand `raw` and resolve relative paths against the calling Lua file's directory.
-fn resolve_caller_path(lua: &mlua::Lua, raw: &str) -> Result<PathBuf> {
-    let mut level = 0;
-    let base = loop {
-        let source = lua.inspect_stack(level, |debug| {
-            debug.source().source.map(std::borrow::Cow::into_owned)
-        });
-        let Some(source) = source else {
-            break config_dir()?;
-        };
-        if let Some(path) = source.as_deref().and_then(|s| s.strip_prefix('@')) {
-            let Some(parent) = Path::new(path).parent() else {
-                break config_dir()?;
-            };
-            break parent.to_path_buf();
-        }
-        level += 1;
-    };
-    resolve_path(&base, raw)
-}
+const DEFAULT_CONFIG: &str = include_str!("./lua/default_config.lua");
 
 /// Write the default template to `~/.config/meikaku/init.lua` if it does not exist.
 pub fn write_template() -> Result<()> {
-    let config_dir = config_dir()?;
+    let config_dir = paths::config_dir()?;
     let path = config_dir.join("init.lua");
     if path.exists() {
         warn!("{} already existed.", wrap_yellow(path.display()));
@@ -108,7 +63,7 @@ pub fn write_template() -> Result<()> {
 ///
 /// Returns an error if the file is missing, unreadable, or fails validation/execution.
 pub fn load(lua: &mlua::Lua) -> Result<Config> {
-    let config_path = config_dir()?.join("init.lua");
+    let config_path = paths::config_dir()?.join("init.lua");
 
     if !config_path.exists() {
         bail!(
@@ -118,7 +73,7 @@ pub fn load(lua: &mlua::Lua) -> Result<Config> {
         )
     }
 
-    load_lua_config(
+    loader::load_lua_config(
         lua,
         &config_path,
         &fs::read_to_string(&config_path).with_context(|| {
@@ -135,151 +90,4 @@ pub fn load(lua: &mlua::Lua) -> Result<Config> {
             wrap_yellow(config_path.display())
         )
     })
-}
-
-/// Install the config API, execute `init.lua`, then resolve its declarations.
-fn load_lua_config(lua: &mlua::Lua, config_path: &Path, source: &str) -> mlua::Result<Config> {
-    let declarations = install_config_api(lua)?;
-
-    // `std.import` executes imported files immediately in this same Lua state,
-    // appending to the same ordered declarations table.
-    lua.load(source)
-        .set_name(format!("@{}", config_path.display()))
-        .exec()?;
-
-    resolve_declarations(lua, &declarations)
-}
-
-/// Install the Lua `std` prelude and return its normalized declaration tables.
-///
-/// Rust exposes only `resolve_path` and `exists` as private primitives.
-/// Task-time `std` helpers (`run`, `script`, `sync`) are installed later by
-/// [`crate::lua::bind_task`].
-fn install_config_api(lua: &mlua::Lua) -> mlua::Result<Table> {
-    let primitives = lua.create_table()?;
-
-    primitives.set(
-        "resolve_path",
-        lua.create_function(|lua, raw: String| {
-            resolve_caller_path(lua, &raw)
-                .map(|path| path.to_string_lossy().into_owned())
-                .map_err(|error| mlua::Error::RuntimeError(format!("{error:#}")))
-        })?,
-    )?;
-
-    primitives.set(
-        "exists",
-        lua.create_function(|_, path: String| Ok(Path::new(&path).exists()))?,
-    )?;
-
-    let api: Table = lua
-        .load(STD_PRELUDE)
-        .set_name("=meikaku-std")
-        .call(primitives)?;
-
-    api.get("declarations")
-}
-
-/// Build the final [`Config`] from the prelude's normalized declaration tables.
-fn resolve_declarations(lua: &mlua::Lua, declarations: &Table) -> mlua::Result<Config> {
-    let declared_projects: Table = declarations.get("projects")?;
-    let declared_global_tasks: Table = declarations.get("global_tasks")?;
-    let declared_project_tasks: Table = declarations.get("project_tasks")?;
-
-    let mut config = Config {
-        projects: BTreeMap::new(),
-        global_tasks: BTreeMap::new(),
-    };
-
-    for pair in declared_projects.pairs::<String, Table>() {
-        let (name, metadata) = pair?;
-        config.projects.insert(
-            name,
-            Project {
-                url: metadata.get("url")?,
-                at: metadata.get("at")?,
-                branch: metadata.get("branch")?,
-                sync: metadata.get("sync")?,
-                tasks: BTreeMap::new(),
-            },
-        );
-    }
-
-    for pair in declared_global_tasks.pairs::<String, Table>() {
-        let (name, spec) = pair?;
-        let run: Function = spec.get("run")?;
-        config.global_tasks.insert(
-            name,
-            Task {
-                run: lua.create_registry_value(run)?,
-            },
-        );
-    }
-
-    for pair in declared_project_tasks.pairs::<String, Table>() {
-        let (project_name, tasks) = pair?;
-        let project = config.projects.get_mut(&project_name).ok_or_else(|| {
-            mlua::Error::RuntimeError(format!("Project `{project_name}` does not exist"))
-        })?;
-        for task_pair in tasks.pairs::<String, Table>() {
-            let (name, spec) = task_pair?;
-            let run: Function = spec.get("run")?;
-            project.tasks.insert(
-                name,
-                Task {
-                    run: lua.create_registry_value(run)?,
-                },
-            );
-        }
-    }
-
-    Ok(config)
-}
-
-impl Config {
-    /// Clone missing projects and optionally fetch existing checkouts.
-    ///
-    /// `projects` contains project names from the configuration. `concurrency`
-    /// caps simultaneous git processes (`0` means all projects at once). When
-    /// `upgrade` is true, existing checkouts are fetched. All failures are
-    /// collected into one error message.
-    pub(crate) async fn sync_projects(
-        &self,
-        projects: &[String],
-        concurrency: usize,
-        upgrade: bool,
-    ) -> Result<()> {
-        if projects.is_empty() {
-            return Ok(());
-        }
-        let limit = if concurrency == 0 {
-            projects.len()
-        } else {
-            concurrency
-        };
-        let results: Vec<Result<()>> = stream::iter(projects)
-            .map(|name| async move {
-                let project = self
-                    .projects
-                    .get(name)
-                    .ok_or_else(|| anyhow!("Project `{name}` does not exist."))?;
-                if !project.clone_if_missing(name).await? && upgrade {
-                    project.fetch(name).await?;
-                }
-                Ok(())
-            })
-            .buffer_unordered(limit)
-            .collect()
-            .await;
-
-        let errs: Vec<_> = results.into_iter().filter_map(Result::err).collect();
-        if errs.is_empty() {
-            return Ok(());
-        }
-        bail!(
-            "Failed to clone project: {}. Check {} for more information.",
-            errs.iter().map(wrap_yellow).collect::<Vec<_>>().join(", "),
-            wrap_yellow("meikaku.log")
-        )
-    }
 }
