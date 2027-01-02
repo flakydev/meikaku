@@ -29,22 +29,36 @@ pub fn bind_task(
             let argv = argv
                 .sequence_values::<String>()
                 .collect::<mlua::Result<Vec<_>>>()?;
-            run_command(&run_cwd, &argv)
-                .map_err(|err| mlua::Error::RuntimeError(format!("{err:#}")))?;
+            let Some((program, program_args)) = argv.split_first() else {
+                return Ok(());
+            };
+            let label = if program_args.is_empty() {
+                program.clone()
+            } else {
+                format!("{program} {}", program_args.join(" "))
+            };
+            run_process(&run_cwd, Path::new(program), program_args, &label)
+                .map_err(|error| mlua::Error::RuntimeError(format!("{error:#}")))?;
             Ok(())
         })?,
     )?;
 
     std_table.set(
         "script",
-        lua.create_function(move |_, (path, args): (String, Option<Table>)| {
+        lua.create_function(move |_, (script, args): (String, Option<Table>)| {
             let args = match args {
                 Some(args) => args
                     .sequence_values::<String>()
                     .collect::<mlua::Result<Vec<_>>>()?,
                 None => Vec::new(),
             };
-            run_script(&cwd, &path, &args)
+            let raw = Path::new(&script);
+            let path = if raw.is_absolute() {
+                raw.to_path_buf()
+            } else {
+                cwd.join(raw)
+            };
+            run_process(&cwd, &path, &args, &script)
                 .map_err(|error| mlua::Error::RuntimeError(format!("{error:#}")))?;
             Ok(())
         })?,
@@ -90,36 +104,6 @@ pub fn run_task(
 
     let callback: Function = lua.registry_value(&task.run)?;
     callback.call::<()>(ctx)
-}
-
-/// Execute a program directly with inherited stdio.
-///
-/// `argv[0]` is the program name and the remaining entries are passed as
-/// arguments without a shell. Empty `argv` is a no-op.
-fn run_command(cwd: &Path, argv: &[String]) -> Result<()> {
-    let Some((program, program_args)) = argv.split_first() else {
-        return Ok(());
-    };
-    let label = if program_args.is_empty() {
-        program.clone()
-    } else {
-        format!("{program} {}", program_args.join(" "))
-    };
-    run_process(cwd, Path::new(program), program_args, &label)
-}
-
-/// Execute a script relative to `cwd` with inherited stdio.
-///
-/// Absolute script paths are used as-is. A non-zero exit status becomes an
-/// error containing the script path and exit code.
-fn run_script(cwd: &Path, script: &str, args: &[String]) -> Result<()> {
-    let raw = Path::new(script);
-    let path = if raw.is_absolute() {
-        raw.to_path_buf()
-    } else {
-        cwd.join(raw)
-    };
-    run_process(cwd, &path, args, script)
 }
 
 /// Execute a program with inherited stdio, reporting `label` on failure.

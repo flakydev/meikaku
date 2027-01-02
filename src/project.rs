@@ -5,7 +5,7 @@ use anyhow::{Context, Result, bail};
 use mlua::RegistryKey;
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use tokio::process::Command;
 
 /// A managed Git checkout and the tasks bound to it.
@@ -62,18 +62,6 @@ impl Project {
         })
     }
 
-    /// Clone the project into `path`, logging stderr on failure.
-    async fn clone(&self, name: &str, path: &Path) -> Result<()> {
-        let mut command = Command::new("git");
-        command.args(["clone", self.url.as_str()]).arg(path);
-        let output = Self::run_git(command).await?;
-        if !output.status.success() {
-            Self::append_log(&output.stderr)?;
-            bail!("{}", wrap_yellow(name));
-        }
-        Ok(())
-    }
-
     /// Ensure the project checkout exists, cloning it when missing.
     ///
     /// Returns `Ok(true)` when a new clone was created and `Ok(false)` when
@@ -92,7 +80,14 @@ impl Project {
             }
             return Ok(false);
         }
-        self.clone(name, &path).await?;
+
+        let mut command = Command::new("git");
+        command.args(["clone", self.url.as_str()]).arg(&path);
+        let output = Self::run_git(command).await?;
+        if !output.status.success() {
+            Self::append_log(&output.stderr)?;
+            bail!("{}", wrap_yellow(name));
+        }
         log!(
             "{} {}",
             wrap_green("Successfully cloned project"),

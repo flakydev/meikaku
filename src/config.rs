@@ -57,25 +57,23 @@ pub fn resolve_config_path(raw: &str) -> Result<PathBuf> {
     resolve_path(&config_dir()?, raw)
 }
 
-/// Find the directory of the nearest Lua chunk loaded from a file.
-fn caller_dir(lua: &mlua::Lua) -> Option<PathBuf> {
-    let mut level = 0;
-    loop {
-        let source = lua.inspect_stack(level, |debug| {
-            debug.source().source.map(std::borrow::Cow::into_owned)
-        })?;
-        if let Some(path) = source.as_deref().and_then(|s| s.strip_prefix('@')) {
-            return Path::new(path).parent().map(Path::to_path_buf);
-        }
-        level += 1;
-    }
-}
-
 /// Expand `raw` and resolve relative paths against the calling Lua file's directory.
 fn resolve_caller_path(lua: &mlua::Lua, raw: &str) -> Result<PathBuf> {
-    let base = match caller_dir(lua) {
-        Some(directory) => directory,
-        None => config_dir()?,
+    let mut level = 0;
+    let base = loop {
+        let source = lua.inspect_stack(level, |debug| {
+            debug.source().source.map(std::borrow::Cow::into_owned)
+        });
+        let Some(source) = source else {
+            break config_dir()?;
+        };
+        if let Some(path) = source.as_deref().and_then(|s| s.strip_prefix('@')) {
+            let Some(parent) = Path::new(path).parent() else {
+                break config_dir()?;
+            };
+            break parent.to_path_buf();
+        }
+        level += 1;
     };
     resolve_path(&base, raw)
 }
@@ -165,7 +163,7 @@ fn install_config_api(lua: &mlua::Lua) -> mlua::Result<Table> {
         lua.create_function(|lua, raw: String| {
             resolve_caller_path(lua, &raw)
                 .map(|path| path.to_string_lossy().into_owned())
-                .map_err(|error| runtime_error(format!("{error:#}")))
+                .map_err(|error| mlua::Error::RuntimeError(format!("{error:#}")))
         })?,
     )?;
 
@@ -195,27 +193,43 @@ fn resolve_declarations(lua: &mlua::Lua, declarations: &Table) -> mlua::Result<C
 
     for pair in declared_projects.pairs::<String, Table>() {
         let (name, metadata) = pair?;
-        config
-            .projects
-            .insert(name, Config::parse_project(&metadata)?);
+        config.projects.insert(
+            name,
+            Project {
+                url: metadata.get("url")?,
+                at: metadata.get("at")?,
+                branch: metadata.get("branch")?,
+                sync: metadata.get("sync")?,
+                tasks: BTreeMap::new(),
+            },
+        );
     }
 
     for pair in declared_global_tasks.pairs::<String, Table>() {
         let (name, spec) = pair?;
-        let task = Config::parse_task(lua, &spec)?;
-        config.global_tasks.insert(name, task);
+        let run: Function = spec.get("run")?;
+        config.global_tasks.insert(
+            name,
+            Task {
+                run: lua.create_registry_value(run)?,
+            },
+        );
     }
 
     for pair in declared_project_tasks.pairs::<String, Table>() {
         let (project_name, tasks) = pair?;
-        let project = config
-            .projects
-            .get_mut(&project_name)
-            .ok_or_else(|| runtime_error(format!("Project `{project_name}` does not exist")))?;
+        let project = config.projects.get_mut(&project_name).ok_or_else(|| {
+            mlua::Error::RuntimeError(format!("Project `{project_name}` does not exist"))
+        })?;
         for task_pair in tasks.pairs::<String, Table>() {
             let (name, spec) = task_pair?;
-            let task = Config::parse_task(lua, &spec)?;
-            project.tasks.insert(name, task);
+            let run: Function = spec.get("run")?;
+            project.tasks.insert(
+                name,
+                Task {
+                    run: lua.create_registry_value(run)?,
+                },
+            );
         }
     }
 
@@ -268,28 +282,4 @@ impl Config {
             wrap_yellow("meikaku.log")
         )
     }
-
-    /// Store a validated `{ run = function(ctx) ... end }` task spec.
-    fn parse_task(lua: &mlua::Lua, spec: &Table) -> mlua::Result<Task> {
-        let run: Function = spec.get("run")?;
-        Ok(Task {
-            run: lua.create_registry_value(run)?,
-        })
-    }
-
-    /// Store validated `{ url, at, branch, sync? }` project metadata.
-    fn parse_project(metadata: &Table) -> mlua::Result<Project> {
-        Ok(Project {
-            url: metadata.get("url")?,
-            at: metadata.get("at")?,
-            branch: metadata.get("branch")?,
-            sync: metadata.get("sync")?,
-            tasks: BTreeMap::new(),
-        })
-    }
-}
-
-/// Build a Lua runtime error from a displayable message.
-fn runtime_error(message: impl Into<String>) -> mlua::Error {
-    mlua::Error::RuntimeError(message.into())
 }
