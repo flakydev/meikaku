@@ -1,9 +1,7 @@
 //! Command-line interface and task dispatch.
 
-pub mod run;
-
 use crate::diag::wrap_yellow;
-use crate::lua::{self, config};
+use crate::{config, lua};
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Parser;
 use std::rc::Rc;
@@ -57,7 +55,7 @@ pub fn run() -> Result<()> {
             (task, project.project_path(name)?)
         } else {
             let task = config
-                .tasks
+                .global_tasks
                 .get(tasks)
                 .ok_or_else(|| anyhow!("Task {} does not exist.", wrap_yellow(tasks)))?;
             let cwd = std::env::current_dir().context("Cannot determine current directory.")?;
